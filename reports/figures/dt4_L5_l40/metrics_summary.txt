@@ -1,0 +1,1 @@
+run_name=dt4_L5_l40, idx0=100, idx1=104, err_before=0.065103, err_after=0.010223, improvement_pct=84.297618, mag_median=6.930508, mag_p95=12.767245, mag_max=30.115470, median_dx=-6.819923, median_dy=1.038347

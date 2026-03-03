@@ -1,0 +1,1 @@
+run_name=dt6_L6W7_l40, idx0=100, idx1=106, err_before=0.078891, err_after=0.013632, improvement_pct=82.720285, mag_median=10.553629, mag_p95=18.659142, mag_max=51.871020, median_dx=-10.368068, median_dy=1.181164

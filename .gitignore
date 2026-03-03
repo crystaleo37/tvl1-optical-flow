@@ -1,0 +1,41 @@
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Python bytecode & caches
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+
+# Build / packaging
+dist/
+build/
+
+# Testing
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Generated outputs
+outputs/
+
+# Input media (user-supplied)
+data/*.mp4
+data/*.mov
+data/*.avi
+
+# LaTeX build artifacts
+reports/*.aux
+reports/*.log
+reports/*.bbl
+reports/*.blg
+reports/*.out
+reports/*.toc
+reports/*.synctex.gz
+reports/*.fls
+reports/*.fdb_latexmk
+
+# Submission archives
+submission/
+*.zip

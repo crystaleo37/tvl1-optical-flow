@@ -1,0 +1,201 @@
+\documentclass[10pt]{article}
+
+\usepackage[a4paper,margin=1.8cm]{geometry}
+\usepackage{graphicx}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{subcaption}
+\usepackage{microtype}
+\usepackage{caption}
+
+% ------------------------------------------------------------
+% Fixed experiment metadata (filled from your reported runs)
+% ------------------------------------------------------------
+\def\DataSource{Windows built-in sample video showing cyclists passing in a street (non-personal).}
+\def\IdxBase{100}
+\def\ParamsBase{$n_{\text{levels}}=5$, $n_{\text{warps}}=5$, $n_{\text{outer}}=20$, $n_{\text{inner}}=10$, $\lambda=40$, $\theta=0.3$, $\tau=0.125$, pyramid $\sigma=1.0$.}
+\def\ParamsImproved{$n_{\text{levels}}=6$, $n_{\text{warps}}=7$ (others identical to baseline).}
+
+% Runs (names are folder names under reports/figures/<run>/)
+\def\RunA{dt2\_L5\_l40}
+\def\RunB{dt4\_L5\_l40}
+\def\RunC{dt6\_L5\_l40}
+\def\RunD{dt6\_L6W7\_l40}
+
+% Figure roots (relative to reports/)
+\def\FigA{figures/dt2\_L5\_l40}
+\def\FigB{figures/dt4\_L5\_l40}
+\def\FigC{figures/dt6\_L5\_l40}
+\def\FigD{figures/dt6\_L6W7\_l40}
+
+% Frame indices (explicit)
+\def\FrameA{(idx0, idx1)=(100,102), dt=2}
+\def\FrameB{(idx0, idx1)=(100,104), dt=4}
+\def\FrameC{(idx0, idx1)=(100,106), dt=6}
+\def\FrameD{(idx0, idx1)=(100,106), dt=6}
+
+% Metrics (from your summary)
+\def\ErrBeforeA{0.044331}\def\ErrAfterA{0.008407}\def\ImprA{81.0357\%}\def\MagMedA{3.603105}\def\MagP95A{6.748713}\def\MagMaxA{16.278357}
+\def\ErrBeforeB{0.065103}\def\ErrAfterB{0.010223}\def\ImprB{84.2976\%}\def\MagMedB{6.930508}\def\MagP95B{12.767245}\def\MagMaxB{30.115470}
+\def\ErrBeforeC{0.078891}\def\ErrAfterC{0.013431}\def\ImprC{82.9755\%}\def\MagMedC{10.536554}\def\MagP95C{18.826043}\def\MagMaxC{46.126136}
+\def\ErrBeforeD{0.078891}\def\ErrAfterD{0.013632}\def\ImprD{82.7203\%}\def\MagMedD{10.553629}\def\MagP95D{18.659142}\def\MagMaxD{51.871020}
+
+% Helper: include image if exists, else placeholder (prevents hard stop if missing)
+\newcommand{\imgorplaceholder}[2]{%
+  \IfFileExists{#1}{\includegraphics[width=\linewidth]{#1}}{%
+    \fbox{\parbox[c][3.0cm][c]{\linewidth}{\centering Missing: #2\\\texttt{#1}}}%
+  }%
+}
+
+\title{TV-L1 Optical Flow via Duality and Pointwise Thresholding\\
+\large Re-implementation and validation on unseen video data}
+\author{Soukane Amine (CentraleSup\'elec -- OVO)}
+\date{\vspace{-1.2em}}
+
+\begin{document}
+\maketitle
+
+\vspace{-0.6em}
+\begin{abstract}
+We study and re-implement the TV-L1 variational optical flow method of Zach, Pock and Bischof (DAGM 2007). The model combines an $L^1$ data fidelity term for robustness with total variation (TV) regularization to preserve motion discontinuities. The paper’s key contribution is an efficient optimizer: coarse-to-fine warping with local linearization, convex splitting via an auxiliary field $v$, a closed-form pointwise thresholding update for the non-smooth data term, and a dual (Chambolle) solver for the TV proximal step. We provide a NumPy implementation of the core solver and validate it on video data not used in the original paper, reporting quantitative warping-consistency metrics and qualitative flow visualizations.
+\end{abstract}
+
+\vspace{-0.6em}
+\section{Introduction and context}
+Optical flow estimates a displacement field $u:\Omega\subset\mathbb{R}^2\to\mathbb{R}^2$ such that a pixel at location $x$ in $I_0$ corresponds to $x+u(x)$ in $I_1$. The problem is ill-posed (aperture problem), so regularization is required. Classical formulations (e.g. Horn--Schunck) rely on quadratic penalties, which tend to oversmooth motion boundaries and are sensitive to outliers. TV-L1 replaces both the data and regularization penalties with robust, non-smooth terms: an $L^1$ data term and TV regularization. Zach et al. show that this yields good robustness and that the non-smooth optimization can still be solved efficiently using duality and thresholding.
+
+\paragraph{Scope.}
+This work provides (i) a technical explanation of the method and (ii) a NumPy implementation validated on data not used in the original paper. We evaluate on an unseen clip: \DataSource.
+
+\section{Variational TV-L1 model}
+Given two grayscale frames $I_0, I_1:\Omega\to\mathbb{R}$, TV-L1 optical flow minimizes
+\begin{equation}
+\label{eq:tvl1}
+E(u)=\int_{\Omega}\lambda\,\lvert I_0(x)-I_1(x+u(x))\rvert \;+\; \lvert\nabla u(x)\rvert\,dx,
+\end{equation}
+where $\lambda>0$ balances data fidelity and regularization. TV regularization encourages piecewise-smooth flow: unlike quadratic smoothness $\int\|\nabla u\|^2$, it does not strongly penalize a localized jump, thus preserving motion boundaries.
+
+\paragraph{Why $L^1$ data?}
+The $L^1$ penalty is robust to outliers induced by occlusions, motion blur, compression artifacts, or mild illumination changes. This matches real video where brightness constancy holds imperfectly.
+
+\section{Optimization approach (paper core)}
+Direct minimization of \eqref{eq:tvl1} is challenging due to the nonlinearity of $I_1(x+u)$ and non-smooth terms. The method relies on: warping/linearization, convex splitting, and efficient proximal updates.
+
+\subsection{Warping and local linearization}
+At a fixed scale, the data term is linearized around a current estimate $u_0$:
+\[
+I_1(x+u)\approx I_1(x+u_0)+\nabla I_1(x+u_0)^\top(u-u_0).
+\]
+This approximation is valid for small displacements; therefore the method combines multiple warps and a coarse-to-fine pyramid to handle larger motion.
+
+\subsection{Convex splitting with an auxiliary field $v$}
+To decouple TV from the $L^1$ data, an auxiliary field $v$ and a parameter $\theta>0$ are introduced, yielding an energy of the form
+\[
+E_\theta(u,v)=\int_\Omega |\nabla u| + \frac{1}{2\theta}\|u-v\|_2^2 + \lambda|\rho(v)|\,dx,
+\]
+where $\rho(\cdot)$ is the linearized residual. Alternating minimization yields:
+\begin{itemize}
+\item $v$-update: pointwise minimization with a closed-form \emph{thresholding} rule (robust $L^1$ handling).
+\item $u$-update: a TV proximal step (ROF-like) solved efficiently using a dual formulation.
+\end{itemize}
+
+\subsection{Dual TV proximal (Chambolle) and thresholding}
+For each component of $u$, the TV proximal has the form
+\begin{equation}
+\label{eq:prox}
+u = v - \theta\,\mathrm{div}(p),
+\end{equation}
+where $p$ is a dual field projected pointwise onto the unit ball. The resulting iterations require only local stencil operations ($\nabla$, div, pointwise normalization), making the method computationally efficient.
+
+\section{Implementation details and correctness}
+We represent dense flow as $u\in\mathbb{R}^{H\times W\times 2}$ with convention $u[...,0]=dx$, $u[...,1]=dy$. Warping uses bilinear interpolation:
+\[
+I_{\mathrm{warp}}(y,x)=I_1\!\left(y+u_y(y,x),\,x+u_x(y,x)\right),
+\]
+with clamped boundaries. To preserve the adjoint structure required by the dual TV solver, the gradient is implemented using forward differences and divergence using backward differences; we include a unit test verifying $\langle\nabla f,p\rangle\approx -\langle f,\mathrm{div}(p)\rangle$.\\
+
+We build a Gaussian pyramid (factor 2 downsampling). When moving to a finer level, flow is upsampled and its magnitude rescaled by the resolution ratio to keep units in pixels.\\
+
+All experiments were run with the provided CLI script; metrics are saved in \textbf{metrics.json} and figures exported automatically.
+\section{Experiments on unseen video data}
+\subsection{Methodology: varying dt and stressing the linearization}
+We evaluate on \DataSource\ using a fixed base frame index $\IdxBase$ and multiple frame gaps $dt$:
+\[
+(idx0, idx1) = (\IdxBase, \IdxBase + dt),\quad dt\in\{2,4,6\}.
+\]
+The motivation is to explicitly test the local-linearization assumption: larger $dt$ increases apparent displacement, making warping/linearization harder. We therefore compare a baseline configuration against a slightly stronger configuration on the hardest case ($dt=6$) to assess whether additional pyramid levels/warps improve stability.\\
+
+Baseline parameters: \ParamsBase. Improved parameters (only for $dt=6$): \ParamsImproved.
+
+\subsection{Metrics}
+Without ground-truth flow, we evaluate \emph{warping consistency} using mean absolute photometric error
+\[
+\mathrm{PE}(u)=\frac{1}{|\Omega|}\sum_{x\in\Omega}\lvert I_0(x)-I_1(x+u(x))\rvert,
+\]
+and we summarize motion magnitude via median and 95th percentile of $\|u(x)\|_2$ (robust to outliers).
+
+\subsection{Results}
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{lcccccc}
+\toprule
+Run & Frames & $\mathrm{PE}(0)$ & $\mathrm{PE}(u)$ & $\Delta$ & $\mathrm{mag}_{50}$ & $\mathrm{mag}_{95}$ \\
+\midrule
+\RunA & \FrameA & \ErrBeforeA & \ErrAfterA & \ImprA & \MagMedA & 6.748713 \\
+\RunB & \FrameB & \ErrBeforeB & \ErrAfterB & \ImprB & \MagMedB & 12.767245 \\
+\RunC & \FrameC & \ErrBeforeC & \ErrAfterC & \ImprC & \MagMedC & 18.826043 \\
+\RunD & \FrameD & \ErrBeforeD & \ErrAfterD & \ImprD & \MagMedD & \MagP95D \\
+\bottomrule
+\end{tabular}
+\caption{Validation on unseen video. $\mathrm{PE}(0)$ is computed after warping with zero flow; $\mathrm{PE}(u)$ after warping with the estimated flow.}
+\label{tab:results}
+\vspace{-0.8em}
+\end{table}
+
+\paragraph{Interpretation.}
+All runs significantly reduce photometric error (about 81--84\% improvement), indicating that the estimated flow aligns $I_1$ towards $I_0$ under the brightness-constancy approximation. As expected, increasing $dt$ increases typical motion magnitude (median and 95th percentile). The ``improved'' configuration for $dt=6$ yields comparable $\mathrm{PE}(u)$ (slightly worse by $2.0\times 10^{-4}$), while marginally changing the magnitude distribution; this suggests the baseline was already near a good solution for this clip and that extra levels/warps mainly affect robustness/outliers rather than the global $L^1$ warping error.
+
+\subsection{Qualitative visualization (HSV)}
+We visualize flow direction with HSV coloring (hue = direction, value = magnitude normalized to the 95th percentile). Figure~\ref{fig:qual} shows the baseline $dt=4$ outputs (representative).
+
+\begin{figure}[t]
+\centering
+\begin{subfigure}[t]{0.24\linewidth}
+\imgorplaceholder{\FigB/flow_hsv.png}{flow\_hsv}
+\caption{Flow HSV}
+\end{subfigure}
+\begin{subfigure}[t]{0.24\linewidth}
+\imgorplaceholder{\FigB/warp.png}{warp}
+\caption{warp$(I_1,u)$}
+\end{subfigure}
+\begin{subfigure}[t]{0.24\linewidth}
+\imgorplaceholder{\FigB/error.png}{error}
+\caption{$|I_0-\mathrm{warp}|$}
+\end{subfigure}
+\begin{subfigure}[t]{0.24\linewidth}
+\imgorplaceholder{\FigB/mag.png}{mag}
+\caption{Magnitude}
+\end{subfigure}
+\caption{Qualitative outputs for run \RunB (dt=4 baseline). If space is tight, keep only HSV + error map.}
+\label{fig:qual}
+\vspace{-1.0em}
+\end{figure}
+
+\section{Limitations and critical evaluation}
+\paragraph{Model limitations.}
+Brightness constancy is violated by occlusions, blur, illumination variations and non-Lambertian effects, so $\mathrm{PE}(u)$ cannot reach zero. TV regularization can bias solutions toward piecewise-constant flow (staircasing), smoothing fine motion details.
+
+\paragraph{Optimization limitations.}
+The linearization is local; large displacements require sufficient pyramid depth and warps. Incorrect warps can lead to suboptimal local minima, although each alternating subproblem is convex and efficiently solvable.
+
+\paragraph{Implementation limitations.}
+Our NumPy implementation prioritizes fidelity and readability over real-time speed. The paper emphasizes GPU acceleration; further optimization (Numba/CUDA) could be explored but is outside the project scope.
+
+\section{Conclusion}
+We re-implemented the TV-L1 optical flow solver following the paper’s optimization structure: coarse-to-fine warping, convex splitting with pointwise thresholding, and a dual TV proximal step. Validation on unseen video frames (not used in the original paper) shows substantial reductions in warping-based photometric error and coherent qualitative motion fields, supporting correctness and generalization.
+
+\bibliographystyle{plain}
+\bibliography{refs}
+\end{document}
